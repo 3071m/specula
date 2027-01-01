@@ -270,8 +270,9 @@ pub fn parse_lines_with_stacks(
                 }
                 continue;
             }
-            let finished = active.take().unwrap();
-            out.push(enrich_event(finished));
+            if let Some(finished) = active.take() {
+                out.push(enrich_event(finished));
+            }
         }
 
         if ignore.is_match(line) {

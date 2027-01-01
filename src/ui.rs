@@ -21,7 +21,25 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatcherStatus {
+    Disabled,
+    Running,
+    Failed(String),
+}
+
+impl WatcherStatus {
+    fn badge(&self) -> (&'static str, Color) {
+        match self {
+            WatcherStatus::Disabled => ("[off]", Color::DarkGray),
+            WatcherStatus::Running => ("[ok]", Color::Green),
+            WatcherStatus::Failed(_) => ("[ERR]", Color::LightRed),
+        }
+    }
+}
 
 struct AppState {
     filter: StatusFilter,
@@ -36,6 +54,9 @@ struct AppState {
     issues: Vec<IssueRow>,
     events: Vec<EventRow>,
     source_roots: HashMap<String, PathBuf>,
+    watcher_status: Arc<Mutex<WatcherStatus>>,
+    last_watcher_err: Option<String>,
+    last_db_err: Option<String>,
     detail_snippet: Option<CodeSnippet>,
     cached_snippet_key: Option<(String, String)>,
     table_state: TableState,
@@ -47,7 +68,11 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(db_path: &Path, source_roots: HashMap<String, PathBuf>) -> Self {
+    fn new(
+        db_path: &Path,
+        source_roots: HashMap<String, PathBuf>,
+        watcher_status: Arc<Mutex<WatcherStatus>>,
+    ) -> Self {
         Self {
             filter: StatusFilter::Open,
             projects: Vec::new(),
@@ -61,6 +86,9 @@ impl AppState {
             issues: Vec::new(),
             events: Vec::new(),
             source_roots,
+            watcher_status,
+            last_watcher_err: None,
+            last_db_err: None,
             detail_snippet: None,
             cached_snippet_key: None,
             table_state: TableState::default(),
@@ -69,6 +97,29 @@ impl AppState {
             last_refresh: Instant::now() - Duration::from_secs(10),
             db_label: db_path.display().to_string(),
             toast_msg: None,
+        }
+    }
+
+    fn current_watcher_status(&self) -> WatcherStatus {
+        self.watcher_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn set_db_error(&mut self, msg: String) {
+        if self.last_db_err.as_deref() != Some(msg.as_str()) {
+            self.toast_msg = Some((format!("db error: {msg}"), Instant::now()));
+            self.last_db_err = Some(msg);
+        }
+    }
+
+    fn poll_watcher_status(&mut self) {
+        if let WatcherStatus::Failed(msg) = self.current_watcher_status() {
+            if self.last_watcher_err.as_deref() != Some(msg.as_str()) {
+                self.toast_msg = Some((format!("watcher error: {msg}"), Instant::now()));
+                self.last_watcher_err = Some(msg);
+            }
         }
     }
 
@@ -119,38 +170,60 @@ impl AppState {
     }
 
     fn refresh(&mut self, db: &Database) {
-        if let Ok(projs) = db.list_projects() {
-            let prev = self.active_project().map(|s| s.to_string());
-            self.projects = projs;
-            self.project_idx = prev.and_then(|p| self.projects.iter().position(|x| x == &p));
+        let mut saw_err = false;
+        match db.list_projects() {
+            Ok(projs) => {
+                let prev = self.active_project().map(|s| s.to_string());
+                self.projects = projs;
+                self.project_idx = prev.and_then(|p| self.projects.iter().position(|x| x == &p));
+            }
+            Err(err) => {
+                saw_err = true;
+                self.set_db_error(err.to_string());
+            }
         }
 
-        if let Ok(rows) = db.list_issues(self.filter, self.active_project(), &self.query, 500) {
-            let prev_fp = self.selected_issue().map(|r| r.fingerprint.clone());
-            self.issues = rows;
+        match db.list_issues(self.filter, self.active_project(), &self.query, 500) {
+            Ok(rows) => {
+                let prev_fp = self.selected_issue().map(|r| r.fingerprint.clone());
+                self.issues = rows;
 
-            if self.issues.is_empty() {
-                self.table_state.select(None);
-                self.events.clear();
-                self.detail_snippet = None;
-                self.cached_snippet_key = None;
-            } else {
-                let idx = prev_fp
-                    .and_then(|fp| self.issues.iter().position(|r| r.fingerprint == fp))
-                    .unwrap_or_else(|| {
-                        self.table_state
-                            .selected()
-                            .unwrap_or(0)
-                            .min(self.issues.len() - 1)
-                    });
-                self.table_state.select(Some(idx));
-                if let Some(issue) = self.issues.get(idx) {
-                    self.events = db.get_events(&issue.fingerprint, 6).unwrap_or_default();
-                }
-                if self.detail_mode {
-                    self.sync_detail_snippet();
+                if self.issues.is_empty() {
+                    self.table_state.select(None);
+                    self.events.clear();
+                    self.detail_snippet = None;
+                    self.cached_snippet_key = None;
+                } else {
+                    let idx = prev_fp
+                        .and_then(|fp| self.issues.iter().position(|r| r.fingerprint == fp))
+                        .unwrap_or_else(|| {
+                            self.table_state
+                                .selected()
+                                .unwrap_or(0)
+                                .min(self.issues.len() - 1)
+                        });
+                    self.table_state.select(Some(idx));
+                    if let Some(issue) = self.issues.get(idx) {
+                        match db.get_events(&issue.fingerprint, 6) {
+                            Ok(evs) => self.events = evs,
+                            Err(err) => {
+                                saw_err = true;
+                                self.set_db_error(err.to_string());
+                            }
+                        }
+                    }
+                    if self.detail_mode {
+                        self.sync_detail_snippet();
+                    }
                 }
             }
+            Err(err) => {
+                saw_err = true;
+                self.set_db_error(err.to_string());
+            }
+        }
+        if !saw_err {
+            self.last_db_err = None;
         }
         self.last_refresh = Instant::now();
     }
@@ -161,11 +234,7 @@ impl AppState {
         }
         let cur = self.table_state.selected().unwrap_or(0) as isize;
         let next = (cur + delta).clamp(0, self.issues.len() as isize - 1) as usize;
-        self.table_state.select(Some(next));
-        self.detail_scroll = 0;
-        if let Some(issue) = self.issues.get(next) {
-            self.events = db.get_events(&issue.fingerprint, 6).unwrap_or_default();
-        }
+        self.select_index(db, next);
     }
 
     fn toggle_resolve(&mut self, db: &Database) {
@@ -175,7 +244,10 @@ impl AppState {
             } else {
                 "resolved"
             };
-            let _ = db.set_status(&issue.fingerprint, target);
+            if let Err(err) = db.set_status(&issue.fingerprint, target) {
+                self.toast_msg = Some((format!("resolve failed: {err}"), Instant::now()));
+                return;
+            }
             self.refresh(db);
         }
     }
@@ -188,7 +260,10 @@ impl AppState {
         self.table_state.select(Some(next));
         self.detail_scroll = 0;
         if let Some(issue) = self.issues.get(next) {
-            self.events = db.get_events(&issue.fingerprint, 6).unwrap_or_default();
+            match db.get_events(&issue.fingerprint, 6) {
+                Ok(evs) => self.events = evs,
+                Err(err) => self.set_db_error(err.to_string()),
+            }
         }
     }
 
@@ -306,6 +381,7 @@ pub fn run_ui(
     db: &Database,
     db_path: &Path,
     source_roots: HashMap<String, PathBuf>,
+    watcher_status: Arc<Mutex<WatcherStatus>>,
 ) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -313,7 +389,7 @@ pub fn run_ui(
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, db, db_path, source_roots);
+    let res = run_loop(&mut terminal, db, db_path, source_roots, watcher_status);
 
     let _ = disable_raw_mode();
     let _ = execute!(
@@ -399,11 +475,13 @@ fn run_loop(
     db: &Database,
     db_path: &Path,
     source_roots: HashMap<String, PathBuf>,
+    watcher_status: Arc<Mutex<WatcherStatus>>,
 ) -> Result<()> {
-    let mut state = AppState::new(db_path, source_roots);
+    let mut state = AppState::new(db_path, source_roots, watcher_status);
     state.refresh(db);
 
     loop {
+        state.poll_watcher_status();
         if state.last_refresh.elapsed() >= Duration::from_millis(500) {
             state.refresh(db);
         }
@@ -860,6 +938,7 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
         .split(frame.area());
 
     let proj_label = state.active_project().unwrap_or("all");
+    let (watch_badge, watch_color) = state.current_watcher_status().badge();
     let header_line = Line::from(vec![
         Span::styled(
             " hrs ",
@@ -869,12 +948,13 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(format!(
-            "  Status: [{}]  Project: [{}]  Issues: {}  DB: {}",
+            "  Status: [{}]  Project: [{}]  Issues: {}  Watcher: ",
             state.filter.as_str(),
             proj_label,
             state.issues.len(),
-            state.db_label
         )),
+        Span::styled(watch_badge, Style::default().fg(watch_color).add_modifier(Modifier::BOLD)),
+        Span::raw(format!("  DB: {}", state.db_label)),
         if !state.query.is_empty() || state.search_mode {
             Span::styled(
                 format!("  /{}", state.query),
@@ -1036,5 +1116,29 @@ mod tests {
         assert_eq!(compute_max_scroll(5, 10), 0);
         assert_eq!(compute_max_scroll(10, 10), 0);
         assert_eq!(compute_max_scroll(25, 10), 15);
+    }
+
+    #[test]
+    fn watcher_status_badge_and_db_error_dedup() {
+        assert_eq!(WatcherStatus::Disabled.badge(), ("[off]", Color::DarkGray));
+        assert_eq!(WatcherStatus::Running.badge(), ("[ok]", Color::Green));
+        assert_eq!(
+            WatcherStatus::Failed("bind failed".into()).badge(),
+            ("[ERR]", Color::LightRed)
+        );
+
+        let status = Arc::new(Mutex::new(WatcherStatus::Failed("port in use".into())));
+        let mut state = AppState::new(Path::new("hrs.db"), HashMap::new(), status);
+        state.poll_watcher_status();
+        let first_ts = state.toast_msg.as_ref().unwrap().1;
+        assert!(state.toast_msg.as_ref().unwrap().0.contains("port in use"));
+        state.poll_watcher_status();
+        assert_eq!(state.toast_msg.as_ref().unwrap().1, first_ts);
+
+        state.set_db_error("locked".into());
+        let db_ts = state.toast_msg.as_ref().unwrap().1;
+        assert!(state.toast_msg.as_ref().unwrap().0.contains("locked"));
+        state.set_db_error("locked".into());
+        assert_eq!(state.toast_msg.as_ref().unwrap().1, db_ts);
     }
 }

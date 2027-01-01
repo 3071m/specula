@@ -190,7 +190,7 @@ fn run_combined_ui(
     no_watch: bool,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     let loaded = load_opt_config(config_path.as_ref())?;
     let app_cfg = loaded.as_ref().map(|(_, c)| c);
@@ -198,6 +198,7 @@ fn run_combined_ui(
     let database = Database::open(&db_path)?;
 
     let stop = Arc::new(AtomicBool::new(false));
+    let watcher_status = Arc::new(Mutex::new(ui::WatcherStatus::Disabled));
     let mut watch_handle = None;
 
     if !no_watch {
@@ -205,6 +206,8 @@ fn run_combined_ui(
             let has_projects = !c.projects.is_empty();
             let has_ingest = c.ingest_addr.is_some();
             if has_projects || has_ingest {
+                *watcher_status.lock().unwrap_or_else(|e| e.into_inner()) =
+                    ui::WatcherStatus::Running;
                 let projects: Vec<ProjectWatchSpec> = c
                     .projects
                     .iter()
@@ -227,9 +230,13 @@ fn run_combined_ui(
                     Some(Arc::clone(&stop)),
                 );
                 let db_path_clone = db_path.clone();
+                let status_clone = Arc::clone(&watcher_status);
                 watch_handle = Some(std::thread::spawn(move || {
-                    if let Ok(mut watch_db) = Database::open(&db_path_clone) {
-                        let _ = watcher::run_watch(&mut watch_db, wcfg);
+                    let res = Database::open(&db_path_clone)
+                        .and_then(|mut watch_db| watcher::run_watch(&mut watch_db, wcfg));
+                    if let Err(err) = res {
+                        *status_clone.lock().unwrap_or_else(|e| e.into_inner()) =
+                            ui::WatcherStatus::Failed(err.to_string());
                     }
                 }));
             }
@@ -245,7 +252,7 @@ fn run_combined_ui(
         }
     }
 
-    let res = ui::run_ui(&database, &db_path, source_roots);
+    let res = ui::run_ui(&database, &db_path, source_roots, watcher_status);
     stop.store(true, Ordering::Relaxed);
     if let Some(h) = watch_handle {
         let _ = h.join();
