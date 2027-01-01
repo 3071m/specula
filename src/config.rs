@@ -32,6 +32,8 @@ pub struct ProjectConfig {
     pub ignore_patterns: Vec<String>,
     #[serde(default)]
     pub source_map_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub source_root: Option<PathBuf>,
 }
 
 pub fn home_dir() -> PathBuf {
@@ -108,6 +110,7 @@ ignore_patterns = [
 name = "api"
 owner = "your-name"
 paths = ["./logs/api*.log"]
+# source_root = "./src"
 ignore_patterns = []
 
 # [[projects]]
@@ -134,5 +137,17 @@ mod tests {
         assert!(re.is_match("GET /healthcheck failed"));
         assert!(re.is_match("retrying transient error"));
         assert!(!re.is_match("DB connection refused"));
+    }
+
+    #[test]
+    fn parses_project_source_root() {
+        let raw = r#"
+[[projects]]
+name = "web"
+paths = ["./logs/web.log"]
+source_root = "./apps/web"
+"#;
+        let cfg: AppConfig = toml::from_str(raw).unwrap();
+        assert_eq!(cfg.projects[0].source_root, Some(PathBuf::from("./apps/web")));
     }
 }

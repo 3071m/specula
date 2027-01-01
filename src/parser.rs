@@ -73,21 +73,40 @@ fn location_regexes() -> &'static Vec<Regex> {
 }
 
 pub fn extract_location(text: &str) -> Option<String> {
-    let res = location_regexes();
-    // Python special formatting: file:line
-    if let Some(caps) = res[0].captures(text) {
-        let file = caps.get(1)?.as_str();
-        let line = caps.get(2)?.as_str();
-        return Some(format!("{file}:{line}"));
+    extract_locations(text, 1).into_iter().next()
+}
+
+pub fn extract_locations(text: &str, max: usize) -> Vec<String> {
+    if max == 0 || text.is_empty() {
+        return Vec::new();
     }
-    for re in &res[1..] {
-        if let Some(caps) = re.captures(text) {
-            if let Some(m) = caps.get(1) {
-                return Some(m.as_str().trim().to_string());
+    let res = location_regexes();
+    let mut out = Vec::new();
+    let push_unique = |out: &mut Vec<String>, loc: String| -> bool {
+        if !out.iter().any(|existing| existing == &loc) {
+            out.push(loc);
+        }
+        out.len() >= max
+    };
+
+    // Python special formatting: file:line
+    for caps in res[0].captures_iter(text) {
+        if let (Some(file), Some(line)) = (caps.get(1), caps.get(2)) {
+            if push_unique(&mut out, format!("{}:{}", file.as_str(), line.as_str())) {
+                return out;
             }
         }
     }
-    None
+    for re in &res[1..] {
+        for caps in re.captures_iter(text) {
+            if let Some(m) = caps.get(1) {
+                if push_unique(&mut out, m.as_str().trim().to_string()) {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn is_continuation_line(line: &str) -> bool {
@@ -378,6 +397,12 @@ mod tests {
         let ev = parse_line(j, "api", "api.log", ts).unwrap();
         assert_eq!(ev.location, "src/pay.ts:10:4");
         assert!(ev.stacktrace.contains("src/pay.ts:10:4"));
+
+        let multi = "Error: fail\n    at a (src/a.ts:10:1)\n    at b (src/b.ts:20:2)\n    at a (src/a.ts:10:1)\n    at c (src/c.ts:30:3)";
+        assert_eq!(
+            extract_locations(multi, 3),
+            vec!["src/a.ts:10:1", "src/b.ts:20:2", "src/c.ts:30:3"]
+        );
     }
 
     #[test]

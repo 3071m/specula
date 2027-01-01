@@ -6,6 +6,7 @@ description = "hrs — Lightweight local TUI mini-sentry (Rust + SQLite WAL + no
 
 [dependencies]
 anyhow = "1"
+arboard = { version = "3", default-features = false }
 blake3 = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }

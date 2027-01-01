@@ -1,3 +1,4 @@
+use crate::context::{self, CodeSnippet};
 use crate::db::{Database, EventRow, IssueRow, StatusFilter};
 use anyhow::Result;
 use crossterm::{
@@ -16,8 +17,9 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
     Terminal,
 };
+use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -31,6 +33,9 @@ struct AppState {
     detail_scroll: u16,
     issues: Vec<IssueRow>,
     events: Vec<EventRow>,
+    source_roots: HashMap<String, PathBuf>,
+    detail_snippet: Option<CodeSnippet>,
+    cached_snippet_key: Option<(String, String)>,
     table_state: TableState,
     table_area: Rect,
     footer_area: Rect,
@@ -40,7 +45,7 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(db_path: &Path) -> Self {
+    fn new(db_path: &Path, source_roots: HashMap<String, PathBuf>) -> Self {
         Self {
             filter: StatusFilter::Open,
             projects: Vec::new(),
@@ -51,6 +56,9 @@ impl AppState {
             detail_scroll: 0,
             issues: Vec::new(),
             events: Vec::new(),
+            source_roots,
+            detail_snippet: None,
+            cached_snippet_key: None,
             table_state: TableState::default(),
             table_area: Rect::default(),
             footer_area: Rect::default(),
@@ -58,6 +66,28 @@ impl AppState {
             db_label: db_path.display().to_string(),
             toast_msg: None,
         }
+    }
+
+    fn project_source_root(&self, project: &str) -> Option<&Path> {
+        self.source_roots.get(project).map(|p| p.as_path())
+    }
+
+    fn sync_detail_snippet(&mut self) {
+        let Some(issue) = self.selected_issue() else {
+            self.detail_snippet = None;
+            self.cached_snippet_key = None;
+            return;
+        };
+        let key = (issue.fingerprint.clone(), issue.location.clone());
+        if self.cached_snippet_key.as_ref() == Some(&key) {
+            return;
+        }
+        let root = self.project_source_root(&issue.project);
+        let sn = context::collect_snippets(issue, root, 1, 5)
+            .into_iter()
+            .next();
+        self.detail_snippet = sn;
+        self.cached_snippet_key = Some(key);
     }
 
     fn selected_issue(&self) -> Option<&IssueRow> {
@@ -98,6 +128,8 @@ impl AppState {
             if self.issues.is_empty() {
                 self.table_state.select(None);
                 self.events.clear();
+                self.detail_snippet = None;
+                self.cached_snippet_key = None;
             } else {
                 let idx = prev_fp
                     .and_then(|fp| self.issues.iter().position(|r| r.fingerprint == fp))
@@ -110,6 +142,9 @@ impl AppState {
                 self.table_state.select(Some(idx));
                 if let Some(issue) = self.issues.get(idx) {
                     self.events = db.get_events(&issue.fingerprint, 6).unwrap_or_default();
+                }
+                if self.detail_mode {
+                    self.sync_detail_snippet();
                 }
             }
         }
@@ -145,15 +180,22 @@ impl AppState {
         let Some(issue) = self.selected_issue() else {
             return;
         };
-        let path = if !issue.log_path.is_empty() {
-            issue.log_path.clone()
+        let root = self.project_source_root(&issue.project);
+        let (path, line) = if let Some((resolved, target_line)) =
+            context::resolve_first_location(issue, root)
+        {
+            (resolved.display().to_string(), target_line as i64)
         } else {
-            issue.source_file.clone()
+            let fallback = if !issue.log_path.is_empty() {
+                issue.log_path.clone()
+            } else {
+                issue.source_file.clone()
+            };
+            (fallback, issue.log_line.max(1))
         };
         if path.is_empty() {
             return;
         }
-        let line = issue.log_line.max(1);
         // Try VS Code `--goto path:line`, fall back to notepad on Windows
         let target = format!("{path}:{line}");
         let ok = Command::new("code")
@@ -169,16 +211,42 @@ impl AppState {
             self.toast_msg = Some(("no editor found (install `code`)".into(), Instant::now()));
         }
     }
+
+    fn copy_for_ai(&mut self) {
+        let Some(issue) = self.selected_issue() else {
+            return;
+        };
+        let root = self.project_source_root(&issue.project);
+        let snippets = context::collect_snippets(issue, root, 3, 5);
+        let frame_count = snippets.len();
+        let md = context::format_ai_context(issue, &self.events, &snippets);
+
+        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(md)) {
+            Ok(()) => {
+                self.toast_msg = Some((
+                    format!("copied AI context ({frame_count} frame(s)) to clipboard"),
+                    Instant::now(),
+                ));
+            }
+            Err(err) => {
+                self.toast_msg = Some((format!("clipboard error: {err}"), Instant::now()));
+            }
+        }
+    }
 }
 
-pub fn run_ui(db: &Database, db_path: &Path) -> Result<()> {
+pub fn run_ui(
+    db: &Database,
+    db_path: &Path,
+    source_roots: HashMap<String, PathBuf>,
+) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let res = run_loop(&mut terminal, db, db_path);
+    let res = run_loop(&mut terminal, db, db_path, source_roots);
 
     let _ = disable_raw_mode();
     let _ = execute!(
@@ -191,8 +259,8 @@ pub fn run_ui(db: &Database, db_path: &Path) -> Result<()> {
 }
 
 const FOOTER_TEXT: &str =
-    " ↑/↓ move • enter/d detail • o open • r resolve • f status • p project • / search • q quit ";
-const DETAIL_FOOTER_TEXT: &str = " ↑/↓ scroll • o open log • r resolve • esc/d/q back ";
+    " ↑/↓ move • enter/d detail • c copy ai • o open • r resolve • f status • p project • / search • q quit ";
+const DETAIL_FOOTER_TEXT: &str = " ↑/↓ scroll • c copy ai • o open • r resolve • esc/d/q back ";
 
 fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
     let rel = col.saturating_sub(state.footer_area.x) as usize;
@@ -201,9 +269,10 @@ fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
     } else {
         FOOTER_TEXT
     };
-    let segments: [(&str, char); 7] = [
+    let segments: [(&str, char); 8] = [
         ("enter/d detail", 'd'),
         ("esc/d/q back", 'b'),
+        ("c copy ai", 'c'),
         ("o open", 'o'),
         ("r resolve", 'r'),
         ("f status", 'f'),
@@ -219,8 +288,10 @@ fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
                     'd' => {
                         state.detail_mode = true;
                         state.detail_scroll = 0;
+                        state.sync_detail_snippet();
                     }
                     'b' => state.detail_mode = false,
+                    'c' => state.copy_for_ai(),
                     'o' => state.open_in_editor(),
                     'r' => state.toggle_resolve(db),
                     'f' => {
@@ -253,8 +324,9 @@ fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     db: &Database,
     db_path: &Path,
+    source_roots: HashMap<String, PathBuf>,
 ) -> Result<()> {
-    let mut state = AppState::new(db_path);
+    let mut state = AppState::new(db_path, source_roots);
     state.refresh(db);
 
     loop {
@@ -305,6 +377,7 @@ fn run_loop(
                             KeyCode::Up | KeyCode::Char('k' | 'K' | 'า') => {
                                 state.detail_scroll = state.detail_scroll.saturating_sub(1);
                             }
+                            KeyCode::Char('c' | 'C' | 'แ') => state.copy_for_ai(),
                             KeyCode::Char('o' | 'O' | 'น') => state.open_in_editor(),
                             KeyCode::Char('r' | 'R' | 'พ') => state.toggle_resolve(db),
                             _ => {}
@@ -325,8 +398,10 @@ fn run_loop(
                             if state.selected_issue().is_some() {
                                 state.detail_mode = true;
                                 state.detail_scroll = 0;
+                                state.sync_detail_snippet();
                             }
                         }
+                        KeyCode::Char('c' | 'C' | 'แ') => state.copy_for_ai(),
                         KeyCode::Char('o' | 'O' | 'น') => state.open_in_editor(),
                         KeyCode::Char('r' | 'R' | 'พ') => state.toggle_resolve(db),
                         KeyCode::Char('f' | 'F' | 'ด') => {
@@ -340,7 +415,7 @@ fn run_loop(
                         KeyCode::Char('/' | 'ฝ') => {
                             state.search_mode = true;
                         }
-                        KeyCode::Char('c' | 'C' | 'แ') => {
+                        KeyCode::Char('x' | 'X' | 'ป') => {
                             state.query.clear();
                             state.refresh(db);
                         }
@@ -383,6 +458,7 @@ fn run_loop(
                                 if state.table_state.selected() == Some(row_idx) {
                                     state.detail_mode = true;
                                     state.detail_scroll = 0;
+                                    state.sync_detail_snippet();
                                 } else {
                                     state.table_state.select(Some(row_idx));
                                     state.detail_scroll = 0;
@@ -421,7 +497,12 @@ fn format_location(issue: &IssueRow) -> String {
     }
 }
 
-fn build_detail_lines(issue: &IssueRow, events: &[EventRow], expanded: bool) -> Vec<Line<'static>> {
+fn build_detail_lines(
+    issue: &IssueRow,
+    events: &[EventRow],
+    snippet: Option<&CodeSnippet>,
+    expanded: bool,
+) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled("at: ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
@@ -483,6 +564,32 @@ fn build_detail_lines(issue: &IssueRow, events: &[EventRow], expanded: bool) -> 
             Span::raw(format!("{} -> {}", issue.first_seen, issue.last_seen)),
         ]));
         lines.push(Line::from(""));
+    }
+
+    if expanded {
+        if let Some(sn) = snippet {
+            lines.push(Line::from(Span::styled(
+                format!("code context ({}:{}):", sn.display_path, sn.target_line),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            )));
+            for (ln, text) in &sn.lines {
+                if *ln == sn.target_line {
+                    lines.push(Line::from(Span::styled(
+                        format!("> {:>4} | {text}", ln),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .bg(Color::DarkGray)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {:>4} | {text}", ln),
+                        Style::default().fg(Color::Gray),
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+        }
     }
 
     if !issue.stacktrace.is_empty() {
@@ -602,7 +709,7 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
         frame.render_widget(header, chunks[0]);
 
         let lines = if let Some(issue) = state.selected_issue() {
-            build_detail_lines(issue, &state.events, true)
+            build_detail_lines(issue, &state.events, state.detail_snippet.as_ref(), true)
         } else {
             vec![Line::from("No issue selected.")]
         };
@@ -722,7 +829,7 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
     frame.render_stateful_widget(table, chunks[1], &mut state.table_state);
 
     let detail_text = if let Some(issue) = state.selected_issue() {
-        build_detail_lines(issue, &state.events, false)
+        build_detail_lines(issue, &state.events, None, false)
     } else {
         vec![Line::from("No issues matching current filter.")]
     };
@@ -741,6 +848,8 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
             .style(Style::default().fg(Color::Gray))
     } else if let Some((ref msg, _)) = state.toast_msg {
         Paragraph::new(format!(" {msg} ")).style(Style::default().fg(Color::Yellow))
+    } else if !state.query.is_empty() {
+        Paragraph::new(format!("{FOOTER_TEXT}• x clear ")).style(Style::default().fg(Color::Gray))
     } else {
         Paragraph::new(FOOTER_TEXT).style(Style::default().fg(Color::Gray))
     };

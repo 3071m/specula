@@ -1,4 +1,5 @@
 mod config;
+mod context;
 mod db;
 mod fingerprint;
 mod ingest;
@@ -235,7 +236,16 @@ fn run_combined_ui(
         }
     }
 
-    let res = ui::run_ui(&database, &db_path);
+    let mut source_roots = std::collections::HashMap::new();
+    if let Some(c) = app_cfg {
+        for p in &c.projects {
+            if let Some(root) = &p.source_root {
+                source_roots.insert(p.name.clone(), root.clone());
+            }
+        }
+    }
+
+    let res = ui::run_ui(&database, &db_path, source_roots);
     stop.store(true, Ordering::Relaxed);
     if let Some(h) = watch_handle {
         let _ = h.join();
