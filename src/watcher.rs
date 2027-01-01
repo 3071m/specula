@@ -15,7 +15,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const MAX_READ_CHUNK: usize = 256 * 1024;
@@ -127,6 +128,8 @@ pub struct WatchConfig {
     pub ingest_token: Option<String>,
     pub retention: RetentionPolicy,
     pub prune_interval: Duration,
+    pub quiet: bool,
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 struct CompiledProject {
@@ -313,7 +316,15 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
             db.record_batch(&[], &seed_updates)?;
         }
     } else if !initial_files.is_empty() {
-        process_paths(db, &mut notifier, &mut offsets, &projects, &cwd, &initial_files)?;
+        process_paths(
+            db,
+            &mut notifier,
+            &mut offsets,
+            &projects,
+            &cwd,
+            &initial_files,
+            cfg.quiet,
+        )?;
     }
 
     let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
@@ -337,6 +348,7 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                 global_ignore,
                 global_map_dirs: std::sync::Arc::new(cfg.global_source_map_dirs.clone()),
                 project_map_dirs: std::sync::Arc::new(proj_maps),
+                quiet: cfg.quiet,
             },
             ingest_tx,
         )?;
@@ -346,23 +358,32 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
 
     for dir in &watch_dirs {
         watcher.watch(dir, RecursiveMode::NonRecursive)?;
-        println!("[hrs] watching {}", dir.display());
+        if !cfg.quiet {
+            println!("[hrs] watching {}", dir.display());
+        }
     }
-    println!(
-        "[hrs] ready ({} project(s), cooldown={}ms, notify={})",
-        projects.len(),
-        cfg.cooldown.as_millis(),
-        cfg.notify_enabled
-    );
+    if !cfg.quiet {
+        println!(
+            "[hrs] ready ({} project(s), cooldown={}ms, notify={})",
+            projects.len(),
+            cfg.cooldown.as_millis(),
+            cfg.notify_enabled
+        );
+    }
 
     let mut last_prune = Instant::now();
     loop {
+        if let Some(ref stop) = cfg.stop {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
         if cfg.prune_interval.as_secs() > 0 && last_prune.elapsed() >= cfg.prune_interval {
             if let Ok(stats) = db.prune(&cfg.retention, false) {
                 let total = stats.deleted_old_events
                     + stats.deleted_excess_events
                     + stats.deleted_resolved_issues;
-                if total > 0 {
+                if total > 0 && !cfg.quiet {
                     println!(
                         "[hrs] auto-prune: -{} old, -{} excess, -{} resolved issues",
                         stats.deleted_old_events,
@@ -384,11 +405,13 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
             match db.record_batch(&http_batch, &[]) {
                 Ok(outcome) => {
                     if !outcome.alerts.is_empty() {
-                        println!(
-                            "[hrs] +{} http event(s), {} alert(s)",
-                            outcome.processed,
-                            outcome.alerts.len()
-                        );
+                        if !cfg.quiet {
+                            println!(
+                                "[hrs] +{} http event(s), {} alert(s)",
+                                outcome.processed,
+                                outcome.alerts.len()
+                            );
+                        }
                         if let Some((title, body)) =
                             notifier.push_and_maybe_flush(&outcome.alerts, Instant::now())
                         {
@@ -396,7 +419,11 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                         }
                     }
                 }
-                Err(err) => eprintln!("[hrs] ingest db error: {err:#}"),
+                Err(err) => {
+                    if !cfg.quiet {
+                        eprintln!("[hrs] ingest db error: {err:#}");
+                    }
+                }
             }
             trim_working_set();
         }
@@ -424,14 +451,18 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                 if !changed.is_empty() {
                     let list: Vec<PathBuf> = changed.into_iter().collect();
                     if let Err(err) =
-                        process_paths(db, &mut notifier, &mut offsets, &projects, &cwd, &list)
+                        process_paths(db, &mut notifier, &mut offsets, &projects, &cwd, &list, cfg.quiet)
                     {
-                        eprintln!("[hrs] batch error: {err:#}");
+                        if !cfg.quiet {
+                            eprintln!("[hrs] batch error: {err:#}");
+                        }
                     }
                 }
             }
             Ok(Err(err)) => {
-                eprintln!("[hrs] watch error: {err}");
+                if !cfg.quiet {
+                    eprintln!("[hrs] watch error: {err}");
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some((title, body)) = notifier.maybe_flush_at(Instant::now()) {
@@ -452,6 +483,7 @@ fn process_paths(
     projects: &[CompiledProject],
     cwd: &Path,
     paths: &[PathBuf],
+    quiet: bool,
 ) -> Result<()> {
     let fallback_ts = Utc::now().to_rfc3339();
     let mut new_offsets: Vec<(PathBuf, FileOffset)> = Vec::new();
@@ -511,11 +543,13 @@ fn process_paths(
                 offsets.insert(path.clone(), cur_off);
                 batch.clear();
                 if !outcome.alerts.is_empty() {
-                    println!(
-                        "[hrs] +{} event(s), {} alert(s)",
-                        outcome.processed,
-                        outcome.alerts.len()
-                    );
+                    if !quiet {
+                        println!(
+                            "[hrs] +{} event(s), {} alert(s)",
+                            outcome.processed,
+                            outcome.alerts.len()
+                        );
+                    }
                     if let Some((title, body)) =
                         notifier.push_and_maybe_flush(&outcome.alerts, Instant::now())
                     {

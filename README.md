@@ -34,23 +34,27 @@ Binary output:
 # 1) Create a starter config file (./hrs.toml)
 hrs init
 
-# 2) Start watching logs (reads ./hrs.toml or ~/.hrs/config.toml)
+# 2) Start watcher + ingest + Terminal UI together in a single window
+hrs
+
+# Or open UI with an explicit config/DB (add --no-watch for UI only)
+hrs ui --config ./hrs.toml
+
+# Or run the background watcher alone without the UI
 hrs watch
 
 # Or watch file paths/globs directly without a config file
 hrs watch "./logs/*.log" --project api --owner backend
-
-# 3) Open the interactive Terminal UI (in another terminal)
-hrs ui
 ```
 
 ## CLI Reference
 
 | Command | Description |
 | --- | --- |
+| `hrs` | Run the background watcher/ingest and Terminal UI together in one window |
 | `hrs init [--path <FILE>] [--force]` | Create a starter config file (defaults to `./hrs.toml`) |
 | `hrs watch [PATHS...] [OPTIONS]` | Watch log files or globs in the background and optionally run HTTP ingest |
-| `hrs ui [--config <FILE>] [--db <FILE>]` | Open the interactive Terminal UI |
+| `hrs ui [--config <FILE>] [--db <FILE>] [--no-watch]` | Open the interactive Terminal UI (starts watcher automatically unless `--no-watch`) |
 | `hrs list [--config <FILE>] [--db <FILE>] [--project <NAME>] [--status open\|resolved\|all] [--limit 50]` | List stored issues in the terminal |
 | `hrs resolve <FINGERPRINT> [--config <FILE>] [--db <FILE>]` | Mark an issue as `resolved` (accepts full fingerprint or prefix) |
 | `hrs prune [--config <FILE>] [--db <FILE>] [--days <N>] [--resolved-days <N>] [--max-per-issue <N>] [--vacuum]` | Delete old/excess events and stale resolved issues |

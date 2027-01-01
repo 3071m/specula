@@ -19,7 +19,7 @@ use watcher::ProjectWatchSpec;
 #[command(name = "hrs", version, about = "hrs — lightweight local TUI log watcher")]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -62,12 +62,15 @@ enum Commands {
         #[arg(long)]
         ingest: Option<String>,
     },
-    /// Open interactive Terminal UI
+    /// Open interactive Terminal UI (also starts background watcher when configured)
     Ui {
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long)]
         db: Option<PathBuf>,
+        /// Open UI only without starting the background watcher/ingest
+        #[arg(long, default_value_t = false)]
+        no_watch: bool,
     },
     /// List stored issues
     List {
@@ -129,9 +132,125 @@ fn resolve_db_path(cli_db: Option<PathBuf>, cfg: Option<&config::AppConfig>) -> 
         .unwrap_or_else(config::default_db_path)
 }
 
+fn build_watch_config(
+    projects: Vec<ProjectWatchSpec>,
+    app_cfg: Option<&config::AppConfig>,
+    cooldown_ms: Option<u64>,
+    no_notify: bool,
+    from_start: bool,
+    ingest: Option<String>,
+    quiet: bool,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> watcher::WatchConfig {
+    let global_ignore = app_cfg
+        .map(|c| c.ignore_patterns.clone())
+        .unwrap_or_default();
+    let cooldown = Duration::from_millis(
+        cooldown_ms
+            .or_else(|| app_cfg.and_then(|c| c.cooldown_ms))
+            .unwrap_or(2500),
+    );
+    let notify_enabled = !no_notify && app_cfg.and_then(|c| c.notify).unwrap_or(true);
+    let ingest_addr = ingest.or_else(|| app_cfg.and_then(|c| c.ingest_addr.clone()));
+    let ingest_token = app_cfg.and_then(|c| c.ingest_token.clone());
+    let global_source_map_dirs = app_cfg
+        .map(|c| c.source_map_dirs.clone())
+        .unwrap_or_default();
+    let retention = db::RetentionPolicy {
+        retention_days: app_cfg.and_then(|c| c.retention_days).unwrap_or(30),
+        prune_resolved_days: app_cfg.and_then(|c| c.prune_resolved_days).unwrap_or(14),
+        max_events_per_issue: app_cfg.and_then(|c| c.max_events_per_issue).unwrap_or(200),
+    };
+    let prune_interval = Duration::from_secs(
+        app_cfg
+            .and_then(|c| c.prune_interval_hours)
+            .unwrap_or(6)
+            * 3600,
+    );
+    watcher::WatchConfig {
+        projects,
+        global_ignore_patterns: global_ignore,
+        global_source_map_dirs,
+        from_start,
+        cooldown,
+        notify_enabled,
+        ingest_addr,
+        ingest_token,
+        retention,
+        prune_interval,
+        quiet,
+        stop,
+    }
+}
+
+fn run_combined_ui(
+    config_path: Option<PathBuf>,
+    db: Option<PathBuf>,
+    no_watch: bool,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let loaded = load_opt_config(config_path.as_ref())?;
+    let app_cfg = loaded.as_ref().map(|(_, c)| c);
+    let db_path = resolve_db_path(db, app_cfg);
+    let database = Database::open(&db_path)?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut watch_handle = None;
+
+    if !no_watch {
+        if let Some(c) = app_cfg {
+            let has_projects = !c.projects.is_empty();
+            let has_ingest = c.ingest_addr.is_some();
+            if has_projects || has_ingest {
+                let projects: Vec<ProjectWatchSpec> = c
+                    .projects
+                    .iter()
+                    .map(|p| ProjectWatchSpec {
+                        name: p.name.clone(),
+                        owner: p.owner.clone(),
+                        patterns: p.paths.clone(),
+                        ignore_patterns: p.ignore_patterns.clone(),
+                        source_map_dirs: p.source_map_dirs.clone(),
+                    })
+                    .collect();
+                let wcfg = build_watch_config(
+                    projects,
+                    Some(c),
+                    None,
+                    false,
+                    false,
+                    None,
+                    true,
+                    Some(Arc::clone(&stop)),
+                );
+                let db_path_clone = db_path.clone();
+                watch_handle = Some(std::thread::spawn(move || {
+                    if let Ok(mut watch_db) = Database::open(&db_path_clone) {
+                        let _ = watcher::run_watch(&mut watch_db, wcfg);
+                    }
+                }));
+            }
+        }
+    }
+
+    let res = ui::run_ui(&database, &db_path);
+    stop.store(true, Ordering::Relaxed);
+    if let Some(h) = watch_handle {
+        let _ = h.join();
+    }
+    res
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command {
+    let command = cli.command.unwrap_or(Commands::Ui {
+        config: None,
+        db: None,
+        no_watch: false,
+    });
+    match command {
         Commands::Init { path, force } => {
             let out = path.unwrap_or_else(|| PathBuf::from("hrs.toml"));
             if out.exists() && !force {
@@ -162,10 +281,6 @@ fn main() -> Result<()> {
             }
             let app_cfg = loaded.as_ref().map(|(_, c)| c);
 
-            let global_ignore = app_cfg
-                .map(|c| c.ignore_patterns.clone())
-                .unwrap_or_default();
-
             let projects = if !paths.is_empty() {
                 vec![ProjectWatchSpec {
                     name: project.unwrap_or_else(|| "default".to_string()),
@@ -192,53 +307,26 @@ fn main() -> Result<()> {
                 bail!("no paths provided and no hrs.toml found (run `hrs init` first)");
             };
 
-            let cooldown = Duration::from_millis(
-                cooldown_ms
-                    .or_else(|| app_cfg.and_then(|c| c.cooldown_ms))
-                    .unwrap_or(2500),
-            );
-            let notify_enabled = !no_notify && app_cfg.and_then(|c| c.notify).unwrap_or(true);
             let db_path = resolve_db_path(db, app_cfg);
             let mut database = Database::open(&db_path)?;
-
-            let ingest_addr = ingest.or_else(|| app_cfg.and_then(|c| c.ingest_addr.clone()));
-            let ingest_token = app_cfg.and_then(|c| c.ingest_token.clone());
-            let global_source_map_dirs = app_cfg
-                .map(|c| c.source_map_dirs.clone())
-                .unwrap_or_default();
-            let retention = db::RetentionPolicy {
-                retention_days: app_cfg.and_then(|c| c.retention_days).unwrap_or(30),
-                prune_resolved_days: app_cfg.and_then(|c| c.prune_resolved_days).unwrap_or(14),
-                max_events_per_issue: app_cfg.and_then(|c| c.max_events_per_issue).unwrap_or(200),
-            };
-            let prune_interval = Duration::from_secs(
-                app_cfg
-                    .and_then(|c| c.prune_interval_hours)
-                    .unwrap_or(6)
-                    * 3600,
+            let wcfg = build_watch_config(
+                projects,
+                app_cfg,
+                cooldown_ms,
+                no_notify,
+                from_start,
+                ingest,
+                false,
+                None,
             );
-
-            watcher::run_watch(
-                &mut database,
-                watcher::WatchConfig {
-                    projects,
-                    global_ignore_patterns: global_ignore,
-                    global_source_map_dirs,
-                    from_start,
-                    cooldown,
-                    notify_enabled,
-                    ingest_addr,
-                    ingest_token,
-                    retention,
-                    prune_interval,
-                },
-            )?;
+            watcher::run_watch(&mut database, wcfg)?;
         }
-        Commands::Ui { config: config_path, db } => {
-            let loaded = load_opt_config(config_path.as_ref())?;
-            let db_path = resolve_db_path(db, loaded.as_ref().map(|(_, c)| c));
-            let database = Database::open(&db_path)?;
-            ui::run_ui(&database, &db_path)?;
+        Commands::Ui {
+            config: config_path,
+            db,
+            no_watch,
+        } => {
+            run_combined_ui(config_path, db, no_watch)?;
         }
         Commands::List {
             config: config_path,

@@ -51,6 +51,7 @@ pub struct IngestConfig {
     pub global_ignore: Arc<RegexSet>,
     pub global_map_dirs: Arc<Vec<PathBuf>>,
     pub project_map_dirs: Arc<HashMap<String, Vec<PathBuf>>>,
+    pub quiet: bool,
 }
 
 pub fn serialize_breadcrumbs(items: &[Breadcrumb]) -> String {
@@ -80,7 +81,9 @@ pub fn serialize_breadcrumbs(items: &[Breadcrumb]) -> String {
 
 pub fn spawn_ingest_server(cfg: IngestConfig, tx: Sender<ParsedEvent>) -> std::io::Result<()> {
     let listener = TcpListener::bind(&cfg.addr)?;
-    println!("[hrs] ingest listening on http://{}/ingest", cfg.addr);
+    if !cfg.quiet {
+        println!("[hrs] ingest listening on http://{}/ingest", cfg.addr);
+    }
 
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
