@@ -2,21 +2,21 @@
 
 Lightweight local TUI mini-sentry written in Rust (`SQLite WAL` + `notify` + `blake3` + `ratatui`).
 
-เฝ้าดูไฟล์ log แบบเรียลไทม์ (หรือรับ error ผ่าน HTTP ingest), จัดกลุ่ม error อัตโนมัติด้วย `blake3` fingerprint, รองรับ Source Map, แจ้งเตือนบนเดสก์ท็อป และเปิดดู/จัดการ issue ผ่าน Terminal UI
+Watch log files in real time (or ingest errors over HTTP), deduplicate issues with `blake3` fingerprints, resolve source maps on demand, send desktop notifications, and inspect/manage issues in a fast Terminal UI.
 
-## ฟีเจอร์หลัก
+## Features
 
-- **Log file watcher** — ติดตามหลายไฟล์/glob แบบ incremental tail พร้อมจำ byte offset, จัดกลุ่ม multi-line stacktrace และรองรับ log rotation
-- **Deduplication & Regression tracking** — สร้าง fingerprint ด้วย `blake3` และแจ้งเตือนใหม่เมื่อ issue ที่เคย `resolved` กลับมาเกิดซ้ำ
-- **HTTP Ingest server** — รับ error JSON ผ่าน `POST /ingest` พร้อม auth, CORS, breadcrumbs (สูงสุด 20 รายการ / 4 KB) และ source map resolution
-- **Source Map resolution** — แปลงตำแหน่งไฟล์ minified JS/TS เป็น source จริงผ่านไฟล์ `.map` ในเครื่องแบบ on-demand
-- **Desktop notifications** — แจ้งเตือนพร้อม cooldown และรวมกลุ่มเมื่อเกิด burst (รันผ่าน helper process `specula notify`)
-- **Terminal UI** — ค้นหา, กรองตามสถานะ/โปรเจกต์, ดู stacktrace, คลิกเมาส์ได้, และเปิดไฟล์ใน VS Code (`code --goto`) หรือ Notepad (Windows)
-- **Auto-prune** — ลบ event เก่าและ resolved issue อัตโนมัติเพื่อให้ SQLite DB มีขนาดกะทัดรัด
+- **Log file watcher** — Incrementally tails multiple files or globs with persisted byte offsets, groups multi-line stack traces, and handles log rotation.
+- **Deduplication & regression tracking** — Computes `blake3` fingerprints per issue and re-alerts when a previously `resolved` issue recurs.
+- **HTTP ingest server** — Accepts JSON errors via `POST /ingest` with optional token auth, CORS, breadcrumbs (up to 20 items / 4 KB), and source map resolution.
+- **Source map resolution** — Resolves minified JS/TS locations back to original sources using local `.map` files on demand.
+- **Desktop notifications** — Coalesces bursts with a configurable cooldown (dispatched via a short-lived `specula notify` helper process).
+- **Terminal UI** — Search, filter by status/project, inspect stack traces, click rows/footer actions with the mouse, and jump to the source/log file in VS Code (`code --goto`) or Notepad (Windows).
+- **Auto-prune** — Periodically removes old events, excess events per issue, and stale resolved issues to keep SQLite compact.
 
-## การติดตั้ง / Build
+## Installation / Build
 
-ต้องมี Rust toolchain (edition 2021):
+Requires a Rust toolchain (edition 2021):
 
 ```bash
 git clone https://github.com/3071m/specula.git
@@ -24,78 +24,78 @@ cd specula
 cargo build --release
 ```
 
-ไบนารีจะอยู่ที่:
+Binary output:
 - Windows: `target\release\specula.exe`
 - Linux/macOS: `target/release/specula`
 
-## เริ่มต้นใช้งานอย่างรวดเร็ว
+## Quick Start
 
 ```bash
-# 1) สร้างไฟล์ config เริ่มต้น (./specula.toml)
+# 1) Create a starter config file (./specula.toml)
 specula init
 
-# 2) เริ่มเฝ้าดู log (อ่านจาก ./specula.toml หรือ ~/.specula/config.toml)
+# 2) Start watching logs (reads ./specula.toml or ~/.specula/config.toml)
 specula watch
 
-# หรือระบุไฟล์/glob โดยตรงโดยไม่ต้องใช้ config
+# Or watch file paths/globs directly without a config file
 specula watch "./logs/*.log" --project api --owner backend
 
-# 3) เปิด Terminal UI (อีก terminal หนึ่ง)
+# 3) Open the interactive Terminal UI (in another terminal)
 specula ui
 ```
 
-## คำสั่ง CLI
+## CLI Reference
 
-| คำสั่ง | คำอธิบาย |
+| Command | Description |
 | --- | --- |
-| `specula init [--path <FILE>] [--force]` | สร้างไฟล์คอนฟิกเริ่มต้น (ค่าเริ่มต้น `./specula.toml`) |
-| `specula watch [PATHS...] [OPTIONS]` | เฝ้าดูไฟล์ log หรือ glob ใน background และเปิด HTTP ingest ได้ |
-| `specula ui [--config <FILE>] [--db <FILE>]` | เปิด interactive Terminal UI |
-| `specula list [--config <FILE>] [--db <FILE>] [--project <NAME>] [--status open\|resolved\|all] [--limit 50]` | แสดงรายการ issue ใน terminal |
-| `specula resolve <FINGERPRINT> [--config <FILE>] [--db <FILE>]` | ตั้งสถานะ issue เป็น `resolved` (รองรับ fingerprint แบบ prefix) |
-| `specula prune [--config <FILE>] [--db <FILE>] [--days <N>] [--resolved-days <N>] [--max-per-issue <N>] [--vacuum]` | ลบ event เก่า/ส่วนเกิน และ resolved issue ที่หมดอายุ |
+| `specula init [--path <FILE>] [--force]` | Create a starter config file (defaults to `./specula.toml`) |
+| `specula watch [PATHS...] [OPTIONS]` | Watch log files or globs in the background and optionally run HTTP ingest |
+| `specula ui [--config <FILE>] [--db <FILE>]` | Open the interactive Terminal UI |
+| `specula list [--config <FILE>] [--db <FILE>] [--project <NAME>] [--status open\|resolved\|all] [--limit 50]` | List stored issues in the terminal |
+| `specula resolve <FINGERPRINT> [--config <FILE>] [--db <FILE>]` | Mark an issue as `resolved` (accepts full fingerprint or prefix) |
+| `specula prune [--config <FILE>] [--db <FILE>] [--days <N>] [--resolved-days <N>] [--max-per-issue <N>] [--vacuum]` | Delete old/excess events and stale resolved issues |
 
-### Options ของ `specula watch`
+### `specula watch` Options
 
-- `--config <FILE>` — ระบุไฟล์คอนฟิกเอง
-- `--project <NAME>` — ชื่อโปรเจกต์เมื่อส่ง `[PATHS...]` โดยตรง
-- `--owner <NAME>` — ชื่อ owner เมื่อส่ง `[PATHS...]` โดยตรง
-- `--db <FILE>` — path ของไฟล์ SQLite DB
-- `--cooldown-ms <MS>` — ระยะเวลารอระหว่างการแจ้งเตือน (ms)
-- `--no-notify` — ปิด desktop notification
-- `--from-start` — อ่านไฟล์ตั้งแต่ byte 0 หากยังไม่เคยบันทึก offset
-- `--ingest <ADDR>` — เปิด HTTP ingest server เช่น `127.0.0.1:4319`
+- `--config <FILE>` — Explicit config file path
+- `--project <NAME>` — Project tag when passing positional `[PATHS...]`
+- `--owner <NAME>` — Owner tag when passing positional `[PATHS...]`
+- `--db <FILE>` — SQLite DB path override
+- `--cooldown-ms <MS>` — Desktop notification cooldown in milliseconds
+- `--no-notify` — Disable desktop notifications
+- `--from-start` — Read files from byte 0 when no saved offset exists
+- `--ingest <ADDR>` — Bind HTTP ingest server (e.g. `127.0.0.1:4319`)
 
-## การตั้งค่า (`specula.toml`)
+## Configuration (`specula.toml`)
 
-ลำดับการค้นหาไฟล์คอนฟิก:
-1. `--config <FILE>` (ถ้าระบุ)
+Config lookup precedence:
+1. `--config <FILE>` (if provided)
 2. `./specula.toml`
 3. `~/.specula/config.toml` (Windows: `%USERPROFILE%\.specula\config.toml`)
 
-ค่าเริ่มต้นของฐานข้อมูล: `~/.specula/specula.db`
+Default SQLite database path: `~/.specula/specula.db`
 
-### ตัวอย่าง `specula.toml`
+### Example `specula.toml`
 
 ```toml
 # db = "C:/Users/you/.specula/specula.db"
 cooldown_ms = 2500
 notify = true
 
-# HTTP Ingest (ไม่ใส่ = ปิด)
+# HTTP ingest (omit to disable)
 ingest_addr = "127.0.0.1:4319"
 ingest_token = "change-me"
 
-# Retention / Auto-prune
+# Retention / auto-prune
 retention_days = 30
 prune_resolved_days = 14
 max_events_per_issue = 200
 prune_interval_hours = 6
 
-# โฟลเดอร์เก็บไฟล์ .map (global)
+# Global directories containing `.map` files
 source_map_dirs = ["./dist"]
 
-# Regex ที่จะถูกตัดทิ้งก่อนเขียนลง SQLite (global)
+# Global regex patterns dropped before writing to SQLite
 ignore_patterns = [
     "(?i)healthcheck",
     "(?i)favicon\\.ico",
@@ -111,37 +111,37 @@ source_map_dirs = []
 
 ## HTTP Ingest API
 
-เปิดใช้งานโดยตั้ง `ingest_addr` ใน `specula.toml` หรือส่ง `--ingest 127.0.0.1:4319` ให้ `specula watch`
+Enabled by setting `ingest_addr` in `specula.toml` or passing `--ingest 127.0.0.1:4319` to `specula watch`.
 
-- `GET /health` — ตรวจสอบสถานะ (`200 OK` → `{"ok":true}`)
-- `POST /ingest` — ส่ง error เข้า `specula` (`202 Accepted` → `{"ok":true}`)
-- `OPTIONS *` — รองรับ CORS preflight (`204 No Content`)
+- `GET /health` — Health check (`200 OK` → `{"ok":true}`)
+- `POST /ingest` — Ingest an error event (`202 Accepted` → `{"ok":true}`)
+- `OPTIONS *` — CORS preflight (`204 No Content`)
 
 ### Authentication
 
-หากกำหนด `ingest_token` ใน config ต้องส่ง token ผ่าน header อย่างใดอย่างหนึ่ง:
+If `ingest_token` is set, include it via either header:
 - `X-Specula-Token: <token>`
 - `Authorization: Bearer <token>`
 
-### Payload JSON
+### JSON Payload
 
-| ฟิลด์ | ประเภท | หมายเหตุ |
+| Field | Type | Notes |
 | --- | --- | --- |
-| `message` (หรือ `msg`) | string | **จำเป็น** |
-| `project` | string | ค่าเริ่มต้น `"default"` |
-| `owner` | string | ตัวเลือก |
-| `level` | string | ค่าเริ่มต้น `"ERROR"` (แปลงเป็นตัวพิมพ์ใหญ่) |
-| `location` | string | ถ้าไม่ส่งจะดึงจาก `stack` หรือ `message` |
-| `stack` | string | สูงสุด 8 KB |
-| `source` | string | ค่าเริ่มต้น `"http"` |
-| `trace_id` | string | ตัวเลือก |
-| `duration_ms` | number | ตัวเลือก |
-| `breadcrumbs` | array | `[{ "ts", "type", "msg" }]` เก็บสูงสุด 20 รายการ / 4 KB |
-| `ts` | string | RFC 3339 (ถ้าไม่ส่งใช้เวลาปัจจุบัน) |
+| `message` (or `msg`) | string | **Required** |
+| `project` | string | Defaults to `"default"` |
+| `owner` | string | Optional |
+| `level` | string | Defaults to `"ERROR"` (uppercased) |
+| `location` | string | Extracted from `stack` or `message` when omitted |
+| `stack` | string | Truncated to 8 KB |
+| `source` | string | Defaults to `"http"` |
+| `trace_id` | string | Optional |
+| `duration_ms` | number | Optional |
+| `breadcrumbs` | array | `[{ "ts", "type", "msg" }]`, capped at 20 items / 4 KB |
+| `ts` | string | RFC 3339 timestamp (defaults to current UTC time) |
 
-ขีดจำกัด request body: **64 KB**
+Maximum request body size: **64 KB**.
 
-### ตัวอย่าง `curl`
+### Example `curl`
 
 ```bash
 curl -X POST http://127.0.0.1:4319/ingest \
@@ -159,22 +159,22 @@ curl -X POST http://127.0.0.1:4319/ingest \
   }'
 ```
 
-## ปุ่มควบคุมใน Terminal UI (`specula ui`)
+## Terminal UI Controls (`specula ui`)
 
-รองรับทั้งคีย์บอร์ดและคลิกเมาส์ที่แถวตาราง/แถบด้านล่าง
+Supports both keyboard shortcuts and mouse clicks on table rows and footer actions.
 
-| ปุ่ม | หน้าหลัก | หน้ารายละเอียด |
+| Key | List View | Detail View |
 | --- | --- | --- |
-| `↑` / `↓` | เลื่อนเลือก issue | เลื่อนอ่านรายละเอียด |
-| `Enter` / `d` | เปิดหน้ารายละเอียด | - |
-| `o` | เปิดไฟล์ใน VS Code / Notepad | เปิดไฟล์ log |
-| `r` | สลับ `open` / `resolved` | สลับ `open` / `resolved` |
-| `f` | เปลี่ยนตัวกรองสถานะ (`open` / `resolved` / `all`) | - |
-| `p` | สลับโปรเจกต์ | - |
-| `/` | เข้าโหมดค้นหา | - |
-| `Esc` / `q` | ออก (`q`) | กลับหน้าหลัก (`Esc` / `d` / `q`) |
+| `↑` / `↓` | Move selection | Scroll detail view |
+| `Enter` / `d` | Open detail view | - |
+| `o` | Open file in VS Code / Notepad | Open log file |
+| `r` | Toggle `open` / `resolved` | Toggle `open` / `resolved` |
+| `f` | Cycle status filter (`open` / `resolved` / `all`) | - |
+| `p` | Cycle project filter | - |
+| `/` | Enter search mode | - |
+| `Esc` / `q` | Quit (`q`) | Back to list (`Esc` / `d` / `q`) |
 
-## การทดสอบ
+## Testing
 
 ```bash
 cargo test
