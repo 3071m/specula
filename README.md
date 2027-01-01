@@ -1,4 +1,4 @@
-# specula
+# hrs
 
 Lightweight local TUI mini-sentry written in Rust (`SQLite WAL` + `notify` + `blake3` + `ratatui`).
 
@@ -10,7 +10,7 @@ Watch log files in real time (or ingest errors over HTTP), deduplicate issues wi
 - **Deduplication & regression tracking** — Computes `blake3` fingerprints per issue and re-alerts when a previously `resolved` issue recurs.
 - **HTTP ingest server** — Accepts JSON errors via `POST /ingest` with optional token auth, CORS, breadcrumbs (up to 20 items / 4 KB), and source map resolution.
 - **Source map resolution** — Resolves minified JS/TS locations back to original sources using local `.map` files on demand.
-- **Desktop notifications** — Coalesces bursts with a configurable cooldown (dispatched via a short-lived `specula notify` helper process).
+- **Desktop notifications** — Coalesces bursts with a configurable cooldown (dispatched via a short-lived `hrs notify` helper process).
 - **Terminal UI** — Search, filter by status/project, inspect stack traces, click rows/footer actions with the mouse, and jump to the source/log file in VS Code (`code --goto`) or Notepad (Windows).
 - **Auto-prune** — Periodically removes old events, excess events per issue, and stale resolved issues to keep SQLite compact.
 
@@ -25,37 +25,37 @@ cargo build --release
 ```
 
 Binary output:
-- Windows: `target\release\specula.exe`
-- Linux/macOS: `target/release/specula`
+- Windows: `target\release\hrs.exe`
+- Linux/macOS: `target/release/hrs`
 
 ## Quick Start
 
 ```bash
-# 1) Create a starter config file (./specula.toml)
-specula init
+# 1) Create a starter config file (./hrs.toml)
+hrs init
 
-# 2) Start watching logs (reads ./specula.toml or ~/.specula/config.toml)
-specula watch
+# 2) Start watching logs (reads ./hrs.toml or ~/.hrs/config.toml)
+hrs watch
 
 # Or watch file paths/globs directly without a config file
-specula watch "./logs/*.log" --project api --owner backend
+hrs watch "./logs/*.log" --project api --owner backend
 
 # 3) Open the interactive Terminal UI (in another terminal)
-specula ui
+hrs ui
 ```
 
 ## CLI Reference
 
 | Command | Description |
 | --- | --- |
-| `specula init [--path <FILE>] [--force]` | Create a starter config file (defaults to `./specula.toml`) |
-| `specula watch [PATHS...] [OPTIONS]` | Watch log files or globs in the background and optionally run HTTP ingest |
-| `specula ui [--config <FILE>] [--db <FILE>]` | Open the interactive Terminal UI |
-| `specula list [--config <FILE>] [--db <FILE>] [--project <NAME>] [--status open\|resolved\|all] [--limit 50]` | List stored issues in the terminal |
-| `specula resolve <FINGERPRINT> [--config <FILE>] [--db <FILE>]` | Mark an issue as `resolved` (accepts full fingerprint or prefix) |
-| `specula prune [--config <FILE>] [--db <FILE>] [--days <N>] [--resolved-days <N>] [--max-per-issue <N>] [--vacuum]` | Delete old/excess events and stale resolved issues |
+| `hrs init [--path <FILE>] [--force]` | Create a starter config file (defaults to `./hrs.toml`) |
+| `hrs watch [PATHS...] [OPTIONS]` | Watch log files or globs in the background and optionally run HTTP ingest |
+| `hrs ui [--config <FILE>] [--db <FILE>]` | Open the interactive Terminal UI |
+| `hrs list [--config <FILE>] [--db <FILE>] [--project <NAME>] [--status open\|resolved\|all] [--limit 50]` | List stored issues in the terminal |
+| `hrs resolve <FINGERPRINT> [--config <FILE>] [--db <FILE>]` | Mark an issue as `resolved` (accepts full fingerprint or prefix) |
+| `hrs prune [--config <FILE>] [--db <FILE>] [--days <N>] [--resolved-days <N>] [--max-per-issue <N>] [--vacuum]` | Delete old/excess events and stale resolved issues |
 
-### `specula watch` Options
+### `hrs watch` Options
 
 - `--config <FILE>` — Explicit config file path
 - `--project <NAME>` — Project tag when passing positional `[PATHS...]`
@@ -66,19 +66,19 @@ specula ui
 - `--from-start` — Read files from byte 0 when no saved offset exists
 - `--ingest <ADDR>` — Bind HTTP ingest server (e.g. `127.0.0.1:4319`)
 
-## Configuration (`specula.toml`)
+## Configuration (`hrs.toml`)
 
 Config lookup precedence:
 1. `--config <FILE>` (if provided)
-2. `./specula.toml`
-3. `~/.specula/config.toml` (Windows: `%USERPROFILE%\.specula\config.toml`)
+2. `./hrs.toml`
+3. `~/.hrs/config.toml` (Windows: `%USERPROFILE%\.hrs\config.toml`)
 
-Default SQLite database path: `~/.specula/specula.db`
+Default SQLite database path: `~/.hrs/hrs.db`
 
-### Example `specula.toml`
+### Example `hrs.toml`
 
 ```toml
-# db = "C:/Users/you/.specula/specula.db"
+# db = "C:/Users/you/.hrs/hrs.db"
 cooldown_ms = 2500
 notify = true
 
@@ -111,7 +111,7 @@ source_map_dirs = []
 
 ## HTTP Ingest API
 
-Enabled by setting `ingest_addr` in `specula.toml` or passing `--ingest 127.0.0.1:4319` to `specula watch`.
+Enabled by setting `ingest_addr` in `hrs.toml` or passing `--ingest 127.0.0.1:4319` to `hrs watch`.
 
 - `GET /health` — Health check (`200 OK` → `{"ok":true}`)
 - `POST /ingest` — Ingest an error event (`202 Accepted` → `{"ok":true}`)
@@ -120,7 +120,7 @@ Enabled by setting `ingest_addr` in `specula.toml` or passing `--ingest 127.0.0.
 ### Authentication
 
 If `ingest_token` is set, include it via either header:
-- `X-Specula-Token: <token>`
+- `X-Hrs-Token: <token>`
 - `Authorization: Bearer <token>`
 
 ### JSON Payload
@@ -146,7 +146,7 @@ Maximum request body size: **64 KB**.
 ```bash
 curl -X POST http://127.0.0.1:4319/ingest \
   -H "Content-Type: application/json" \
-  -H "X-Specula-Token: change-me" \
+  -H "X-Hrs-Token: change-me" \
   -d '{
     "project": "api",
     "owner": "backend",
@@ -159,7 +159,7 @@ curl -X POST http://127.0.0.1:4319/ingest \
   }'
 ```
 
-## Terminal UI Controls (`specula ui`)
+## Terminal UI Controls (`hrs ui`)
 
 Supports both keyboard shortcuts and mouse clicks on table rows and footer actions.
 

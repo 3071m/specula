@@ -80,7 +80,7 @@ pub fn serialize_breadcrumbs(items: &[Breadcrumb]) -> String {
 
 pub fn spawn_ingest_server(cfg: IngestConfig, tx: Sender<ParsedEvent>) -> std::io::Result<()> {
     let listener = TcpListener::bind(&cfg.addr)?;
-    println!("[specula] ingest listening on http://{}/ingest", cfg.addr);
+    println!("[hrs] ingest listening on http://{}/ingest", cfg.addr);
 
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -135,7 +135,7 @@ fn handle_conn(mut stream: TcpStream, cfg: &IngestConfig, tx: &Sender<ParsedEven
             let val = v.trim();
             if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
-            } else if key == "x-specula-token" {
+            } else if key == "x-hrs-token" {
                 auth_token = Some(val.to_string());
             } else if key == "authorization" {
                 if let Some(stripped) = val
@@ -300,7 +300,7 @@ fn write_resp(stream: &mut TcpStream, status: &str, body: &str) {
          Content-Type: application/json\r\n\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, Authorization, X-Specula-Token\r\n\
+         Access-Control-Allow-Headers: Content-Type, Authorization, X-Hrs-Token\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
         body.len()

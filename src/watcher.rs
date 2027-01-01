@@ -346,10 +346,10 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
 
     for dir in &watch_dirs {
         watcher.watch(dir, RecursiveMode::NonRecursive)?;
-        println!("[specula] watching {}", dir.display());
+        println!("[hrs] watching {}", dir.display());
     }
     println!(
-        "[specula] ready ({} project(s), cooldown={}ms, notify={})",
+        "[hrs] ready ({} project(s), cooldown={}ms, notify={})",
         projects.len(),
         cfg.cooldown.as_millis(),
         cfg.notify_enabled
@@ -364,7 +364,7 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                     + stats.deleted_resolved_issues;
                 if total > 0 {
                     println!(
-                        "[specula] auto-prune: -{} old, -{} excess, -{} resolved issues",
+                        "[hrs] auto-prune: -{} old, -{} excess, -{} resolved issues",
                         stats.deleted_old_events,
                         stats.deleted_excess_events,
                         stats.deleted_resolved_issues
@@ -385,7 +385,7 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                 Ok(outcome) => {
                     if !outcome.alerts.is_empty() {
                         println!(
-                            "[specula] +{} http event(s), {} alert(s)",
+                            "[hrs] +{} http event(s), {} alert(s)",
                             outcome.processed,
                             outcome.alerts.len()
                         );
@@ -396,7 +396,7 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                         }
                     }
                 }
-                Err(err) => eprintln!("[specula] ingest db error: {err:#}"),
+                Err(err) => eprintln!("[hrs] ingest db error: {err:#}"),
             }
             trim_working_set();
         }
@@ -426,12 +426,12 @@ pub fn run_watch(db: &mut Database, cfg: WatchConfig) -> Result<()> {
                     if let Err(err) =
                         process_paths(db, &mut notifier, &mut offsets, &projects, &cwd, &list)
                     {
-                        eprintln!("[specula] batch error: {err:#}");
+                        eprintln!("[hrs] batch error: {err:#}");
                     }
                 }
             }
             Ok(Err(err)) => {
-                eprintln!("[specula] watch error: {err}");
+                eprintln!("[hrs] watch error: {err}");
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some((title, body)) = notifier.maybe_flush_at(Instant::now()) {
@@ -512,7 +512,7 @@ fn process_paths(
                 batch.clear();
                 if !outcome.alerts.is_empty() {
                     println!(
-                        "[specula] +{} event(s), {} alert(s)",
+                        "[hrs] +{} event(s), {} alert(s)",
                         outcome.processed,
                         outcome.alerts.len()
                     );
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn incremental_tail_partial_line_and_rotation() {
-        let dir = std::env::temp_dir().join(format!("specula_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hrs_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let log = dir.join("app.log");
 

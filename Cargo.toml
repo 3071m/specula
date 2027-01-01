@@ -1,8 +1,8 @@
 [package]
-name = "specula"
+name = "hrs"
 version = "0.2.0"
 edition = "2021"
-description = "specula — Lightweight local TUI mini-sentry (Rust + SQLite WAL + notify + blake3 + ratatui)"
+description = "hrs — Lightweight local TUI mini-sentry (Rust + SQLite WAL + notify + blake3 + ratatui)"
 
 [dependencies]
 anyhow = "1"

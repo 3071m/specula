@@ -590,7 +590,7 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
 
         let header = Paragraph::new(Line::from(vec![
             Span::styled(
-                " specula ",
+                " hrs ",
                 Style::default()
                     .fg(Color::Black)
                     .bg(Color::Cyan)
@@ -635,7 +635,7 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
     let proj_label = state.active_project().unwrap_or("all");
     let header_line = Line::from(vec![
         Span::styled(
-            " specula ",
+            " hrs ",
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)

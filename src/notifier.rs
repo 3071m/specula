@@ -65,7 +65,7 @@ impl PendingSummary {
             } else {
                 "new"
             };
-            (format!("specula [{tag} {prefix} {level}]"), title)
+            (format!("hrs [{tag} {prefix} {level}]"), title)
         } else {
             let mut parts = Vec::new();
             if self.new_count > 0 {
@@ -86,7 +86,7 @@ impl PendingSummary {
                 })
                 .unwrap_or_default();
             (
-                "specula alert burst".to_string(),
+                "hrs alert burst".to_string(),
                 format!("{} issues detected{sample_line}", parts.join(", ")),
             )
         };
@@ -141,7 +141,7 @@ impl Notifier {
         Some(msg)
     }
 
-    /// Spawns a short-lived helper process (`specula notify ...`) so WinRT / COM
+    /// Spawns a short-lived helper process (`hrs notify ...`) so WinRT / COM
     /// notification DLLs are NEVER loaded into the long-running `watch` process.
     pub fn send_desktop(summary: &str, body: &str) {
         if let Ok(exe) = std::env::current_exe() {
@@ -167,11 +167,11 @@ impl Notifier {
         if let Err(err) = Notification::new()
             .summary(summary)
             .body(body)
-            .appname("specula")
-            .action("open", "Open specula ui")
+            .appname("hrs")
+            .action("open", "Open hrs ui")
             .show()
         {
-            eprintln!("[specula] notify failed: {err}");
+            eprintln!("[hrs] notify failed: {err}");
         }
     }
 }
@@ -195,7 +195,7 @@ mod tests {
             t0,
         );
         let (t, _) = first.unwrap();
-        assert!(t.contains("specula [api/nonpo new ERROR]"));
+        assert!(t.contains("hrs [api/nonpo new ERROR]"));
 
         let second = n.push_and_maybe_flush(
             &[
@@ -218,7 +218,7 @@ mod tests {
 
         let flushed = n.maybe_flush_at(t0 + Duration::from_millis(2600));
         let (title, body) = flushed.expect("should flush summary");
-        assert!(title.contains("specula alert burst"));
+        assert!(title.contains("hrs alert burst"));
         assert!(body.contains("1 new, 1 regressed"));
     }
 }

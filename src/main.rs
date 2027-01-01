@@ -16,7 +16,7 @@ use std::time::Duration;
 use watcher::ProjectWatchSpec;
 
 #[derive(Parser)]
-#[command(name = "specula", version, about = "specula — lightweight local TUI log watcher")]
+#[command(name = "hrs", version, about = "hrs — lightweight local TUI log watcher")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -24,20 +24,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a starter specula.toml config file
+    /// Create a starter hrs.toml config file
     Init {
-        /// Output config path (defaults to ./specula.toml)
+        /// Output config path (defaults to ./hrs.toml)
         #[arg(long)]
         path: Option<PathBuf>,
         /// Overwrite existing config file
         #[arg(long, default_value_t = false)]
         force: bool,
     },
-    /// Watch log files or globs in the background (uses specula.toml when paths omitted)
+    /// Watch log files or globs in the background (uses hrs.toml when paths omitted)
     Watch {
         /// Optional file paths or glob patterns (overrides config projects)
         paths: Vec<String>,
-        /// Config file path (defaults to ./specula.toml -> ~/.specula/config.toml)
+        /// Config file path (defaults to ./hrs.toml -> ~/.hrs/config.toml)
         #[arg(long)]
         config: Option<PathBuf>,
         /// Project tag when watching positional paths
@@ -46,7 +46,7 @@ enum Commands {
         /// Project owner tag when watching positional paths
         #[arg(long)]
         owner: Option<String>,
-        /// SQLite DB path (defaults to config db or ~/.specula/specula.db)
+        /// SQLite DB path (defaults to config db or ~/.hrs/hrs.db)
         #[arg(long)]
         db: Option<PathBuf>,
         /// Desktop notification cooldown in milliseconds
@@ -90,7 +90,7 @@ enum Commands {
         #[arg(long)]
         db: Option<PathBuf>,
     },
-    /// Delete old events and stale resolved issues to keep specula.db compact
+    /// Delete old events and stale resolved issues to keep hrs.db compact
     Prune {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -133,7 +133,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Init { path, force } => {
-            let out = path.unwrap_or_else(|| PathBuf::from("specula.toml"));
+            let out = path.unwrap_or_else(|| PathBuf::from("hrs.toml"));
             if out.exists() && !force {
                 bail!("{} already exists (use --force to overwrite)", out.display());
             }
@@ -143,7 +143,7 @@ fn main() -> Result<()> {
                 }
             }
             std::fs::write(&out, config::default_config_template())?;
-            println!("[specula] created {}", out.display());
+            println!("[hrs] created {}", out.display());
         }
         Commands::Watch {
             paths,
@@ -158,7 +158,7 @@ fn main() -> Result<()> {
         } => {
             let loaded = load_opt_config(config_path.as_ref())?;
             if let Some((ref p, _)) = loaded {
-                println!("[specula] config {}", p.display());
+                println!("[hrs] config {}", p.display());
             }
             let app_cfg = loaded.as_ref().map(|(_, c)| c);
 
@@ -189,7 +189,7 @@ fn main() -> Result<()> {
                     })
                     .collect()
             } else {
-                bail!("no paths provided and no specula.toml found (run `specula init` first)");
+                bail!("no paths provided and no hrs.toml found (run `hrs init` first)");
             };
 
             let cooldown = Duration::from_millis(

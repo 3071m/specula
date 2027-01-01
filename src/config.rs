@@ -42,19 +42,19 @@ pub fn home_dir() -> PathBuf {
 }
 
 pub fn default_db_path() -> PathBuf {
-    home_dir().join(".specula").join("specula.db")
+    home_dir().join(".hrs").join("hrs.db")
 }
 
 pub fn default_global_config_path() -> PathBuf {
-    home_dir().join(".specula").join("config.toml")
+    home_dir().join(".hrs").join("config.toml")
 }
 
-/// Precedence: explicit `--config` > `./specula.toml` > `~/.specula/config.toml`.
+/// Precedence: explicit `--config` > `./hrs.toml` > `~/.hrs/config.toml`.
 pub fn resolve_config_path(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.to_path_buf());
     }
-    let local = PathBuf::from("specula.toml");
+    let local = PathBuf::from("hrs.toml");
     if local.is_file() {
         return Some(local);
     }
@@ -87,10 +87,10 @@ pub fn compile_ignore_set(global: &[String], local: &[String]) -> Result<RegexSe
 }
 
 pub fn default_config_template() -> &'static str {
-    r#"# specula — Local log watcher & TUI error tracker configuration
-# Search order: ./specula.toml -> ~/.specula/config.toml (override with --config)
+    r#"# hrs — Local log watcher & TUI error tracker configuration
+# Search order: ./hrs.toml -> ~/.hrs/config.toml (override with --config)
 
-# db = "C:/Users/you/.specula/specula.db"
+# db = "C:/Users/you/.hrs/hrs.db"
 cooldown_ms = 2500
 notify = true
 retention_days = 30

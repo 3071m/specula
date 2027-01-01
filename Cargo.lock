@@ -581,6 +581,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hrs"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "clap",
+ "crossterm",
+ "globset",
+ "notify",
+ "notify-rust",
+ "ratatui",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1244,26 +1264,6 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
-
-[[package]]
-name = "specula"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "blake3",
- "chrono",
- "clap",
- "crossterm",
- "globset",
- "notify",
- "notify-rust",
- "ratatui",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "toml",
-]
 
 [[package]]
 name = "static_assertions"

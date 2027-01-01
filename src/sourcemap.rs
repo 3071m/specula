@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn resolves_from_map_dir_on_demand() {
-        let dir = std::env::temp_dir().join(format!("specula_sm_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hrs_sm_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(
             dir.join("bundle.js.map"),
