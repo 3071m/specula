@@ -169,13 +169,19 @@ Supports both keyboard shortcuts and mouse clicks on table rows and footer actio
 
 | Key | List View | Detail View |
 | --- | --- | --- |
-| `↑` / `↓` | Move selection | Scroll detail view |
-| `Enter` / `d` | Open detail view | - |
-| `o` | Open file in VS Code / Notepad | Open log file |
+| `↑` / `↓` (`j` / `k`) | Move selection | Scroll detail view |
+| `PgUp` / `PgDn` | Jump 10 rows | Scroll 10 lines |
+| `g` / `Home`, `G` / `End` | Jump to top / bottom | Scroll to top / bottom |
+| `Enter` / `d` | Open detail view | Back to list |
+| `c` | Copy AI context (Markdown + code snippets) | Copy AI context |
+| `y` | Copy issue fingerprint | Copy issue fingerprint |
+| `o` | Open resolved source file (fallback: log) | Open resolved source file (fallback: log) |
+| `O` (`Shift+O`) | Open log file directly | Open log file directly |
 | `r` | Toggle `open` / `resolved` | Toggle `open` / `resolved` |
-| `f` | Cycle status filter (`open` / `resolved` / `all`) | - |
-| `p` | Cycle project filter | - |
-| `/` | Enter search mode | - |
+| `R` (`Shift+R`) | Force refresh from SQLite | Force refresh from SQLite |
+| `f` / `p` | Cycle status / project filter | - |
+| `/` / `x` | Enter search / clear search query | - |
+| `?` | Toggle keyboard shortcuts help overlay | Toggle help overlay |
 | `Esc` / `q` | Quit (`q`) | Back to list (`Esc` / `d` / `q`) |
 
 ## Testing

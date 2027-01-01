@@ -14,7 +14,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
     Terminal,
 };
 use std::collections::HashMap;
@@ -31,6 +31,8 @@ struct AppState {
     search_mode: bool,
     detail_mode: bool,
     detail_scroll: u16,
+    detail_max_scroll: u16,
+    show_help: bool,
     issues: Vec<IssueRow>,
     events: Vec<EventRow>,
     source_roots: HashMap<String, PathBuf>,
@@ -54,6 +56,8 @@ impl AppState {
             search_mode: false,
             detail_mode: false,
             detail_scroll: 0,
+            detail_max_scroll: 0,
+            show_help: false,
             issues: Vec::new(),
             events: Vec::new(),
             source_roots,
@@ -176,6 +180,56 @@ impl AppState {
         }
     }
 
+    fn select_index(&mut self, db: &Database, idx: usize) {
+        if self.issues.is_empty() {
+            return;
+        }
+        let next = idx.min(self.issues.len() - 1);
+        self.table_state.select(Some(next));
+        self.detail_scroll = 0;
+        if let Some(issue) = self.issues.get(next) {
+            self.events = db.get_events(&issue.fingerprint, 6).unwrap_or_default();
+        }
+    }
+
+    fn select_top(&mut self, db: &Database) {
+        self.select_index(db, 0);
+    }
+
+    fn select_bottom(&mut self, db: &Database) {
+        if !self.issues.is_empty() {
+            self.select_index(db, self.issues.len() - 1);
+        }
+    }
+
+    fn force_refresh(&mut self, db: &Database) {
+        self.refresh(db);
+        self.toast_msg = Some((
+            format!("refreshed ({} issues)", self.issues.len()),
+            Instant::now(),
+        ));
+    }
+
+    fn open_path_in_editor(&mut self, path: &str, line: i64) {
+        if path.is_empty() {
+            return;
+        }
+        // Try VS Code `--goto path:line`, fall back to notepad on Windows
+        let target = format!("{path}:{line}");
+        let ok = Command::new("code")
+            .args(["--goto", &target])
+            .spawn()
+            .is_ok();
+        if ok {
+            self.toast_msg = Some((format!("opened {target} in VS Code"), Instant::now()));
+        } else if cfg!(windows) {
+            let _ = Command::new("notepad").arg(path).spawn();
+            self.toast_msg = Some((format!("opened {path} in Notepad"), Instant::now()));
+        } else {
+            self.toast_msg = Some(("no editor found (install `code`)".into(), Instant::now()));
+        }
+    }
+
     fn open_in_editor(&mut self) {
         let Some(issue) = self.selected_issue() else {
             return;
@@ -193,22 +247,35 @@ impl AppState {
             };
             (fallback, issue.log_line.max(1))
         };
-        if path.is_empty() {
+        self.open_path_in_editor(&path, line);
+    }
+
+    fn open_log_file(&mut self) {
+        let Some(issue) = self.selected_issue() else {
             return;
-        }
-        // Try VS Code `--goto path:line`, fall back to notepad on Windows
-        let target = format!("{path}:{line}");
-        let ok = Command::new("code")
-            .args(["--goto", &target])
-            .spawn()
-            .is_ok();
-        if ok {
-            self.toast_msg = Some((format!("opened {target} in VS Code"), Instant::now()));
-        } else if cfg!(windows) {
-            let _ = Command::new("notepad").arg(&path).spawn();
-            self.toast_msg = Some((format!("opened {path} in Notepad"), Instant::now()));
+        };
+        let path = if !issue.log_path.is_empty() {
+            issue.log_path.clone()
         } else {
-            self.toast_msg = Some(("no editor found (install `code`)".into(), Instant::now()));
+            issue.source_file.clone()
+        };
+        let line = issue.log_line.max(1);
+        self.open_path_in_editor(&path, line);
+    }
+
+    fn copy_fingerprint(&mut self) {
+        let Some(issue) = self.selected_issue() else {
+            return;
+        };
+        let fp = issue.fingerprint.clone();
+        let short = &fp[..fp.len().min(16)];
+        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(fp.clone())) {
+            Ok(()) => {
+                self.toast_msg = Some((format!("copied fingerprint {short}"), Instant::now()));
+            }
+            Err(err) => {
+                self.toast_msg = Some((format!("clipboard error: {err}"), Instant::now()));
+            }
         }
     }
 
@@ -259,8 +326,9 @@ pub fn run_ui(
 }
 
 const FOOTER_TEXT: &str =
-    " ↑/↓ move • enter/d detail • c copy ai • o open • r resolve • f status • p project • / search • q quit ";
-const DETAIL_FOOTER_TEXT: &str = " ↑/↓ scroll • c copy ai • o open • r resolve • esc/d/q back ";
+    " ↑/↓ move • enter/d detail • c copy ai • o open • r resolve • f status • p project • / search • ? help • q quit ";
+const DETAIL_FOOTER_TEXT: &str =
+    " ↑/↓ scroll • c copy ai • y fp • o open • O log • r resolve • ? help • esc/d/q back ";
 
 fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
     let rel = col.saturating_sub(state.footer_area.x) as usize;
@@ -269,14 +337,17 @@ fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
     } else {
         FOOTER_TEXT
     };
-    let segments: [(&str, char); 8] = [
+    let segments: [(&str, char); 11] = [
         ("enter/d detail", 'd'),
         ("esc/d/q back", 'b'),
         ("c copy ai", 'c'),
+        ("y fp", 'y'),
         ("o open", 'o'),
+        ("O log", 'O'),
         ("r resolve", 'r'),
         ("f status", 'f'),
         ("p project", 'p'),
+        ("? help", '?'),
         ("q quit", 'q'),
     ];
     for (label, action) in segments {
@@ -292,7 +363,9 @@ fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
                     }
                     'b' => state.detail_mode = false,
                     'c' => state.copy_for_ai(),
+                    'y' => state.copy_fingerprint(),
                     'o' => state.open_in_editor(),
+                    'O' => state.open_log_file(),
                     'r' => state.toggle_resolve(db),
                     'f' => {
                         state.filter = state.filter.next();
@@ -302,6 +375,7 @@ fn handle_footer_click(state: &mut AppState, db: &Database, col: u16) -> bool {
                         state.cycle_project();
                         state.refresh(db);
                     }
+                    '?' => state.show_help = !state.show_help,
                     'q' => return true,
                     _ => {}
                 }
@@ -366,27 +440,60 @@ fn run_loop(
                         continue;
                     }
 
+                    if state.show_help {
+                        if matches!(
+                            key.code,
+                            KeyCode::Esc | KeyCode::Char('?' | 'ฬ' | 'q' | 'Q' | 'ๆ')
+                        ) {
+                            state.show_help = false;
+                        }
+                        continue;
+                    }
+
                     if state.detail_mode {
                         match key.code {
+                            KeyCode::Char('?' | 'ฬ') => state.show_help = true,
                             KeyCode::Esc | KeyCode::Char('d' | 'D' | 'ก' | 'q' | 'Q' | 'ๆ') => {
                                 state.detail_mode = false;
                             }
                             KeyCode::Down | KeyCode::Char('j' | 'J' | '่') => {
-                                state.detail_scroll = state.detail_scroll.saturating_add(1);
+                                state.detail_scroll = state
+                                    .detail_scroll
+                                    .saturating_add(1)
+                                    .min(state.detail_max_scroll);
                             }
                             KeyCode::Up | KeyCode::Char('k' | 'K' | 'า') => {
                                 state.detail_scroll = state.detail_scroll.saturating_sub(1);
                             }
+                            KeyCode::PageDown => {
+                                state.detail_scroll = state
+                                    .detail_scroll
+                                    .saturating_add(10)
+                                    .min(state.detail_max_scroll);
+                            }
+                            KeyCode::PageUp => {
+                                state.detail_scroll = state.detail_scroll.saturating_sub(10);
+                            }
+                            KeyCode::Home | KeyCode::Char('g' | 'เ') => {
+                                state.detail_scroll = 0;
+                            }
+                            KeyCode::End | KeyCode::Char('G' | 'ฌ') => {
+                                state.detail_scroll = state.detail_max_scroll;
+                            }
                             KeyCode::Char('c' | 'C' | 'แ') => state.copy_for_ai(),
-                            KeyCode::Char('o' | 'O' | 'น') => state.open_in_editor(),
-                            KeyCode::Char('r' | 'R' | 'พ') => state.toggle_resolve(db),
+                            KeyCode::Char('y' | 'Y' | 'ั') => state.copy_fingerprint(),
+                            KeyCode::Char('o' | 'น') => state.open_in_editor(),
+                            KeyCode::Char('O' | 'ณ') => state.open_log_file(),
+                            KeyCode::Char('r' | 'พ') => state.toggle_resolve(db),
+                            KeyCode::Char('R' | 'ฑ') => state.force_refresh(db),
                             _ => {}
                         }
                         continue;
                     }
 
                     match key.code {
-                        // English + uppercase + Thai Kedmanee layout support
+                        // English + Thai Kedmanee layout support
+                        KeyCode::Char('?' | 'ฬ') => state.show_help = true,
                         KeyCode::Char('q' | 'Q' | 'ๆ') | KeyCode::Esc => break,
                         KeyCode::Char('j' | 'J' | '่') | KeyCode::Down => {
                             state.move_selection(db, 1)
@@ -394,6 +501,10 @@ fn run_loop(
                         KeyCode::Char('k' | 'K' | 'า') | KeyCode::Up => {
                             state.move_selection(db, -1)
                         }
+                        KeyCode::PageDown => state.move_selection(db, 10),
+                        KeyCode::PageUp => state.move_selection(db, -10),
+                        KeyCode::Home | KeyCode::Char('g' | 'เ') => state.select_top(db),
+                        KeyCode::End | KeyCode::Char('G' | 'ฌ') => state.select_bottom(db),
                         KeyCode::Enter | KeyCode::Char('d' | 'D' | 'ก') => {
                             if state.selected_issue().is_some() {
                                 state.detail_mode = true;
@@ -402,8 +513,11 @@ fn run_loop(
                             }
                         }
                         KeyCode::Char('c' | 'C' | 'แ') => state.copy_for_ai(),
-                        KeyCode::Char('o' | 'O' | 'น') => state.open_in_editor(),
-                        KeyCode::Char('r' | 'R' | 'พ') => state.toggle_resolve(db),
+                        KeyCode::Char('y' | 'Y' | 'ั') => state.copy_fingerprint(),
+                        KeyCode::Char('o' | 'น') => state.open_in_editor(),
+                        KeyCode::Char('O' | 'ณ') => state.open_log_file(),
+                        KeyCode::Char('r' | 'พ') => state.toggle_resolve(db),
+                        KeyCode::Char('R' | 'ฑ') => state.force_refresh(db),
                         KeyCode::Char('f' | 'F' | 'ด') => {
                             state.filter = state.filter.next();
                             state.refresh(db);
@@ -713,6 +827,9 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
         } else {
             vec![Line::from("No issue selected.")]
         };
+        let inner_h = chunks[1].height.saturating_sub(2) as usize;
+        state.detail_max_scroll = compute_max_scroll(lines.len(), inner_h);
+        state.detail_scroll = state.detail_scroll.min(state.detail_max_scroll);
         let body = Paragraph::new(lines)
             .scroll((state.detail_scroll, 0))
             .wrap(Wrap { trim: false })
@@ -726,6 +843,9 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
             Paragraph::new(DETAIL_FOOTER_TEXT).style(Style::default().fg(Color::Gray))
         };
         frame.render_widget(footer, chunks[2]);
+        if state.show_help {
+            draw_help_overlay(frame);
+        }
         return;
     }
 
@@ -854,4 +974,67 @@ fn draw(frame: &mut ratatui::Frame<'_>, state: &mut AppState) {
         Paragraph::new(FOOTER_TEXT).style(Style::default().fg(Color::Gray))
     };
     frame.render_widget(footer, chunks[3]);
+    if state.show_help {
+        draw_help_overlay(frame);
+    }
+}
+
+fn compute_max_scroll(line_count: usize, viewport_height: usize) -> u16 {
+    line_count.saturating_sub(viewport_height).min(u16::MAX as usize) as u16
+}
+
+fn draw_help_overlay(frame: &mut ratatui::Frame<'_>) {
+    let area = frame.area();
+    let width = area.width.min(68).max(32);
+    let height = area.height.min(18).max(10);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + (area.height.saturating_sub(height)) / 2;
+    let popup = Rect::new(x, y, width, height);
+
+    frame.render_widget(Clear, popup);
+
+    let rows = vec![
+        Row::new(vec!["↑/↓, j/k", "Move / scroll 1 line", "c", "Copy AI context"]),
+        Row::new(vec!["PgUp / PgDn", "Jump 10 rows / lines", "y", "Copy fingerprint"]),
+        Row::new(vec!["g / Home", "Jump to top", "o", "Open source (fallback log)"]),
+        Row::new(vec!["G / End", "Jump to bottom", "O (Shift+O)", "Open log file directly"]),
+        Row::new(vec!["Enter / d", "Toggle detail view", "r", "Toggle open / resolved"]),
+        Row::new(vec!["/", "Search issues", "R (Shift+R)", "Force refresh"]),
+        Row::new(vec!["x", "Clear search query", "f / p", "Cycle status / project"]),
+        Row::new(vec!["?", "Toggle this help", "Esc / q", "Back / close / quit"]),
+    ];
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(12),
+            Constraint::Length(22),
+            Constraint::Length(12),
+            Constraint::Min(18),
+        ],
+    )
+    .header(
+        Row::new(vec!["Navigation", "Action", "Shortcut", "Action"])
+            .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::default()
+            .title(" keyboard shortcuts (? / esc to close) ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan)),
+    );
+
+    frame.render_widget(table, popup);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_max_scroll_clamps_properly() {
+        assert_eq!(compute_max_scroll(5, 10), 0);
+        assert_eq!(compute_max_scroll(10, 10), 0);
+        assert_eq!(compute_max_scroll(25, 10), 15);
+    }
 }
